@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SecHeaderScanner — Security Headers & TLS Analyzer</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Inter:wght@300;400;500;600;700&display=swap');
+
+  :root {
+    --bg:       #090c10;
+    --surface:  #0d1117;
+    --panel:    #161b22;
+    --border:   #21262d;
+    --text:     #c9d1d9;
+    --muted:    #8b949e;
+    --accent:   #00d4ff;
+    --green:    #3fb950;
+    --yellow:   #d29922;
+    --orange:   #f0883e;
+    --red:      #f85149;
+    --purple:   #bc8cff;
+    --mono:     'JetBrains Mono', monospace;
+    --sans:     'Inter', system-ui, sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+  body { font-family: var(--sans); background: var(--bg); color: var(--text); min-height: 100vh; }
+
+  /* ── Scanline overlay ── */
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,212,255,0.012) 2px, rgba(0,212,255,0.012) 4px);
+    pointer-events: none; z-index: 0;
+  }
+
+  /* ── Header ── */
+  .site-header {
+    border-bottom: 1px solid var(--border);
+    padding: 1.2rem 2rem;
+    display: flex; align-items: center; justify-content: space-between;
+    background: var(--surface);
+    position: sticky; top: 0; z-index: 100;
+  }
+  .logo { display: flex; align-items: center; gap: 0.75rem; }
+  .logo-icon { width: 32px; height: 32px; background: var(--accent); border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 1rem; }
+  .logo-text { font-family: var(--mono); font-size: 1rem; font-weight: 700; color: var(--accent); letter-spacing: 1px; }
+  .logo-sub  { font-size: 0.72rem; color: var(--muted); font-family: var(--mono); }
+  .header-badge { font-family: var(--mono); font-size: 0.7rem; background: rgba(0,212,255,0.1); color: var(--accent); border: 1px solid rgba(0,212,255,0.3); padding: 0.25rem 0.7rem; border-radius: 4px; }
+
+  /* ── Hero ── */
+  .hero { text-align: center; padding: 4rem 2rem 2rem; position: relative; }
+  .hero h1 { font-size: clamp(1.8rem, 4vw, 2.8rem); font-weight: 700; color: #e6edf3; line-height: 1.2; }
+  .hero h1 span { color: var(--accent); }
+  .hero p { color: var(--muted); margin-top: 0.75rem; font-size: 1rem; max-width: 520px; margin-inline: auto; }
+
+  /* ── Scanner input ── */
+  .scanner-box {
+    max-width: 680px; margin: 2rem auto 0;
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 1.5rem;
+  }
+  .input-row { display: flex; gap: 0.75rem; }
+  .domain-input {
+    flex: 1; background: var(--bg); border: 1px solid var(--border);
+    border-radius: 8px; padding: 0.8rem 1rem;
+    font-family: var(--mono); font-size: 0.95rem; color: var(--text);
+    outline: none; transition: border-color 0.2s;
+  }
+  .domain-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(0,212,255,0.1); }
+  .domain-input::placeholder { color: var(--muted); }
+  .scan-btn {
+    background: var(--accent); color: #000; border: none;
+    padding: 0.8rem 1.8rem; border-radius: 8px;
+    font-family: var(--mono); font-weight: 700; font-size: 0.9rem;
+    cursor: pointer; transition: all 0.2s; white-space: nowrap;
+    letter-spacing: 0.5px;
+  }
+  .scan-btn:hover { background: #33ddff; transform: translateY(-1px); }
+  .scan-btn:active { transform: translateY(0); }
+  .scan-btn:disabled { background: var(--muted); cursor: not-allowed; transform: none; }
+  .disclaimer { margin-top: 0.75rem; font-size: 0.75rem; color: var(--muted); text-align: center; }
+  .disclaimer strong { color: var(--orange); }
+
+  /* ── Loading ── */
+  .loading { display: none; text-align: center; padding: 3rem; }
+  .loading.active { display: block; }
+  .terminal-loader { font-family: var(--mono); font-size: 0.85rem; color: var(--accent); }
+  .terminal-loader .line { opacity: 0; animation: fadeIn 0.4s forwards; margin: 0.3rem 0; }
+  .terminal-loader .line:nth-child(1) { animation-delay: 0.2s; }
+  .terminal-loader .line:nth-child(2) { animation-delay: 0.8s; }
+  .terminal-loader .line:nth-child(3) { animation-delay: 1.4s; }
+  .terminal-loader .line:nth-child(4) { animation-delay: 2.0s; }
+  .terminal-loader .line:nth-child(5) { animation-delay: 2.6s; }
+  @keyframes fadeIn { to { opacity: 1; } }
+  .spinner { width: 40px; height: 40px; border: 3px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; margin: 1.5rem auto; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ── Results ── */
+  .results { display: none; max-width: 1000px; margin: 0 auto; padding: 2rem; }
+  .results.active { display: block; }
+
+  /* Grade card */
+  .grade-row { display: grid; grid-template-columns: auto 1fr; gap: 1.5rem; align-items: center; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 1.5rem 2rem; margin-bottom: 1.5rem; }
+  .grade-circle { width: 90px; height: 90px; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; border: 3px solid; font-family: var(--mono); }
+  .grade-letter { font-size: 2rem; font-weight: 800; line-height: 1; }
+  .grade-score  { font-size: 0.7rem; color: var(--muted); }
+  .grade-info h2 { font-size: 1.1rem; color: #e6edf3; font-weight: 600; }
+  .grade-info .meta { font-size: 0.82rem; color: var(--muted); margin-top: 0.3rem; font-family: var(--mono); }
+  .grade-info .meta span { color: var(--accent); }
+
+  /* Stats bar */
+  .stats-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1rem; margin-bottom: 1.5rem; }
+  .stat-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1rem; text-align: center; border-top: 3px solid; }
+  .stat-count { font-size: 1.8rem; font-weight: 800; font-family: var(--mono); }
+  .stat-label { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; margin-top: 0.2rem; }
+
+  /* Section */
+  .section { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 1.5rem; overflow: hidden; }
+  .section-header { padding: 1rem 1.5rem; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
+  .section-title { font-family: var(--mono); font-size: 0.85rem; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: 1px; }
+  .section-count { font-family: var(--mono); font-size: 0.75rem; background: rgba(0,212,255,0.1); color: var(--accent); padding: 0.2rem 0.6rem; border-radius: 4px; }
+
+  /* Header row */
+  .header-item { padding: 1rem 1.5rem; border-bottom: 1px solid var(--border); display: grid; grid-template-columns: 200px 1fr auto; gap: 1rem; align-items: start; }
+  .header-item:last-child { border-bottom: none; }
+  .header-item.missing { opacity: 0.8; }
+  .h-name { font-family: var(--mono); font-size: 0.8rem; color: var(--text); font-weight: 600; }
+  .h-imp  { font-size: 0.68rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; margin-top: 0.2rem; }
+  .h-value { font-family: var(--mono); font-size: 0.75rem; color: var(--muted); word-break: break-all; }
+  .h-value.good  { color: var(--green); }
+  .h-value.warn  { color: var(--yellow); }
+  .h-value.missing-val { color: var(--red); font-style: italic; }
+  .h-status { display: flex; align-items: center; justify-content: flex-end; }
+  .status-pill { font-family: var(--mono); font-size: 0.7rem; font-weight: 700; padding: 0.2rem 0.6rem; border-radius: 4px; white-space: nowrap; }
+  .pill-pass    { background: rgba(63,185,80,0.15);  color: var(--green);  border: 1px solid rgba(63,185,80,0.3); }
+  .pill-warn    { background: rgba(210,153,34,0.15); color: var(--yellow); border: 1px solid rgba(210,153,34,0.3); }
+  .pill-fail    { background: rgba(248,81,73,0.15);  color: var(--red);    border: 1px solid rgba(248,81,73,0.3); }
+  .pill-missing { background: rgba(248,81,73,0.1);   color: var(--red);    border: 1px solid rgba(248,81,73,0.2); }
+
+  /* Remediation */
+  .remediation-block { margin-top: 0.5rem; background: var(--bg); border-radius: 6px; padding: 0.6rem 0.8rem; font-family: var(--mono); font-size: 0.72rem; color: var(--orange); border-left: 3px solid var(--orange); display: none; }
+  .header-item.expanded .remediation-block { display: block; }
+  .expand-btn { font-size: 0.7rem; color: var(--muted); cursor: pointer; border: none; background: none; padding: 0; margin-top: 0.3rem; display: block; text-decoration: underline; font-family: var(--sans); }
+  .expand-btn:hover { color: var(--accent); }
+
+  /* TLS */
+  .tls-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0; }
+  .tls-item { padding: 0.9rem 1.5rem; border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); }
+  .tls-item:nth-child(even) { border-right: none; }
+  .tls-item:nth-last-child(-n+2) { border-bottom: none; }
+  .tls-label { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; font-family: var(--mono); }
+  .tls-value { font-family: var(--mono); font-size: 0.85rem; margin-top: 0.3rem; font-weight: 600; }
+
+  /* Cookie */
+  .cookie-item { padding: 1rem 1.5rem; border-bottom: 1px solid var(--border); }
+  .cookie-item:last-child { border-bottom: none; }
+  .cookie-name { font-family: var(--mono); font-size: 0.85rem; font-weight: 700; color: var(--purple); margin-bottom: 0.5rem; }
+  .cookie-flags { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+  .flag { font-family: var(--mono); font-size: 0.68rem; padding: 0.15rem 0.5rem; border-radius: 4px; font-weight: 600; }
+  .flag.ok      { background: rgba(63,185,80,0.15);  color: var(--green); border: 1px solid rgba(63,185,80,0.3); }
+  .flag.missing { background: rgba(248,81,73,0.15);  color: var(--red);   border: 1px solid rgba(248,81,73,0.3); }
+  .flag.neutral { background: rgba(139,148,158,0.15); color: var(--muted); border: 1px solid rgba(139,148,158,0.3); }
+
+  /* Leaky headers */
+  .leaky-item { padding: 0.75rem 1.5rem; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  .leaky-item:last-child { border-bottom: none; }
+  .leaky-key { font-family: var(--mono); font-size: 0.8rem; color: var(--orange); }
+  .leaky-val { font-family: var(--mono); font-size: 0.8rem; color: var(--muted); }
+
+  /* Error */
+  .error-box { background: rgba(248,81,73,0.1); border: 1px solid rgba(248,81,73,0.3); border-radius: 10px; padding: 1.5rem; margin: 2rem auto; max-width: 600px; text-align: center; font-family: var(--mono); color: var(--red); }
+
+  /* Raw headers toggle */
+  .raw-toggle { padding: 1rem 1.5rem; }
+  .raw-btn { font-family: var(--mono); font-size: 0.75rem; background: var(--bg); border: 1px solid var(--border); color: var(--muted); padding: 0.4rem 1rem; border-radius: 6px; cursor: pointer; }
+  .raw-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .raw-content { display: none; background: var(--bg); border-radius: 6px; padding: 1rem; font-family: var(--mono); font-size: 0.72rem; color: var(--muted); margin-top: 0.75rem; white-space: pre-wrap; word-break: break-all; max-height: 300px; overflow-y: auto; }
+  .raw-content.open { display: block; }
+
+  @media (max-width: 680px) {
+    .stats-row { grid-template-columns: repeat(2,1fr); }
+    .header-item { grid-template-columns: 1fr auto; }
+    .h-value { display: none; }
+    .tls-grid { grid-template-columns: 1fr; }
+    .tls-item { border-right: none; }
+    .grade-row { grid-template-columns: 1fr; text-align: center; }
+  }
+</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="logo">
+    <div class="logo-icon">🔒</div>
+    <div>
+      <div class="logo-text">SecHeaderScanner</div>
+      <div class="logo-sub">Security Headers & TLS Analyzer</div>
+    </div>
+  </div>
+  <div class="header-badge">v1.0 · by Mithun Sathya</div>
+</header>
+
+<section class="hero">
+  <h1>Analyze <span>HTTP Security Headers</span><br>& TLS Posture</h1>
+  <p>Enter a domain you own or are authorized to test. Get a graded report with CVSS-aligned findings and remediation advice.</p>
+
+  <div class="scanner-box">
+    <div class="input-row">
+      <input type="text" class="domain-input" id="domainInput"
+             placeholder="example.com" autocomplete="off" spellcheck="false">
+      <button class="scan-btn" id="scanBtn" onclick="startScan()">SCAN →</button>
+    </div>
+    <div class="disclaimer">
+      ⚠ <strong>Authorized use only.</strong> Only scan domains you own or have explicit permission to test.
+    </div>
+  </div>
+</section>
+
+<!-- Loading -->
+<div class="loading" id="loading">
+  <div class="spinner"></div>
+  <div class="terminal-loader">
+    <div class="line">$ initiating scan...</div>
+    <div class="line">$ fetching HTTP headers...</div>
+    <div class="line">$ checking TLS configuration...</div>
+    <div class="line">$ analyzing cookie security flags...</div>
+    <div class="line">$ generating report...</div>
+  </div>
+</div>
+
+<!-- Error -->
+<div id="errorBox" style="display:none"></div>
+
+<!-- Results -->
+<div class="results" id="results"></div>
+
+<script>
+const domainInput = document.getElementById('domainInput');
+domainInput.addEventListener('keydown', e => { if (e.key === 'Enter') startScan(); });
+
+function gradeColor(grade) {
+  if (grade === 'A+' || grade === 'A') return '#3fb950';
+  if (grade === 'B') return '#d29922';
+  if (grade === 'C') return '#f0883e';
+  return '#f85149';
+}
+
+function importanceColor(imp) {
+  return { Critical: '#f85149', High: '#f0883e', Medium: '#d29922', Low: '#8b949e' }[imp] || '#8b949e';
+}
+
+function startScan() {
+  const domain = domainInput.value.trim();
+  if (!domain) { domainInput.focus(); return; }
+
+  document.getElementById('scanBtn').disabled = true;
+  document.getElementById('loading').classList.add('active');
+  document.getElementById('results').classList.remove('active');
+  document.getElementById('results').innerHTML = '';
+  document.getElementById('errorBox').style.display = 'none';
+
+  fetch('/scan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ domain })
+  })
+  .then(r => r.json())
+  .then(data => {
+    document.getElementById('loading').classList.remove('active');
+    document.getElementById('scanBtn').disabled = false;
+    if (data.error) {
+      showError(data.error);
+    } else {
+      renderResults(data);
+    }
+  })
+  .catch(err => {
+    document.getElementById('loading').classList.remove('active');
+    document.getElementById('scanBtn').disabled = false;
+    showError('Scan failed: ' + err.message);
+  });
+}
+
+function showError(msg) {
+  const box = document.getElementById('errorBox');
+  box.innerHTML = `<div class="error-box">⚠ ${msg}</div>`;
+  box.style.display = 'block';
+}
+
+function renderResults(data) {
+  const el = document.getElementById('results');
+  const gc = gradeColor(data.grade);
+  const present = data.headers.present || {};
+  const missing = data.headers.missing || [];
+  const leaky   = data.headers.leaky || {};
+  const cookies = data.headers.cookies || [];
+  const tls     = data.tls || {};
+  const db      = data.headers_db || {};
+
+  const passCount   = Object.values(present).filter(h => h.is_good).length;
+  const warnCount   = Object.values(present).filter(h => !h.is_good).length;
+  const missingCount = missing.length;
+  const leakyCount  = Object.keys(leaky).length;
+
+  // Grade card
+  let html = `
+  <div class="grade-row">
+    <div class="grade-circle" style="border-color:${gc};color:${gc}">
+      <div class="grade-letter">${data.grade}</div>
+      <div class="grade-score">${data.score}/100</div>
+    </div>
+    <div class="grade-info">
+      <h2>${data.domain}</h2>
+      <div class="meta">
+        Scanned <span>${data.timestamp}</span> ·
+        Status <span>${data.headers.status_code || 'N/A'}</span> ·
+        TLS <span>${tls.negotiated || 'N/A'}</span>
+      </div>
+      <div class="meta" style="margin-top:0.5rem">
+        Final URL: <span>${data.headers.final_url || data.url}</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Stats -->
+  <div class="stats-row">
+    <div class="stat-card" style="border-color:#3fb950">
+      <div class="stat-count" style="color:#3fb950">${passCount}</div>
+      <div class="stat-label">Passing</div>
+    </div>
+    <div class="stat-card" style="border-color:#d29922">
+      <div class="stat-count" style="color:#d29922">${warnCount}</div>
+      <div class="stat-label">Misconfigured</div>
+    </div>
+    <div class="stat-card" style="border-color:#f85149">
+      <div class="stat-count" style="color:#f85149">${missingCount}</div>
+      <div class="stat-label">Missing</div>
+    </div>
+    <div class="stat-card" style="border-color:#f0883e">
+      <div class="stat-count" style="color:#f0883e">${leakyCount}</div>
+      <div class="stat-label">Info Leak</div>
+    </div>
+  </div>`;
+
+  // Security headers — present
+  html += `
+  <div class="section">
+    <div class="section-header">
+      <span class="section-title">🔐 Security Headers</span>
+      <span class="section-count">${Object.keys(present).length + missing.length} checked</span>
+    </div>`;
+
+  // Present headers
+  for (const [key, hdata] of Object.entries(present)) {
+    const meta = db[key] || {};
+    const pill = hdata.is_good
+      ? '<span class="status-pill pill-pass">✓ PASS</span>'
+      : '<span class="status-pill pill-warn">⚠ MISCONFIGURED</span>';
+    const valClass = hdata.is_good ? 'good' : 'warn';
+    html += `
+    <div class="header-item" id="hitem-${key}">
+      <div>
+        <div class="h-name">${meta.name || key}</div>
+        <div class="h-imp" style="color:${importanceColor(meta.importance)}">${meta.importance || ''}</div>
+        ${!hdata.is_good ? `<button class="expand-btn" onclick="toggleExpand('${key}')">show fix ↓</button>` : ''}
+        <div class="remediation-block">${meta.remediation || ''}</div>
+      </div>
+      <div class="h-value ${valClass}">${escHtml(hdata.value)}</div>
+      <div class="h-status">${pill}</div>
+    </div>`;
+  }
+
+  // Missing headers
+  for (const key of missing) {
+    const meta = db[key] || {};
+    html += `
+    <div class="header-item missing" id="hitem-${key}">
+      <div>
+        <div class="h-name">${meta.name || key}</div>
+        <div class="h-imp" style="color:${importanceColor(meta.importance)}">${meta.importance || ''}</div>
+        <button class="expand-btn" onclick="toggleExpand('${key}')">show fix ↓</button>
+        <div class="remediation-block">${meta.remediation || ''}</div>
+      </div>
+      <div class="h-value missing-val">Not present</div>
+      <div class="h-status"><span class="status-pill pill-missing">✗ MISSING</span></div>
+    </div>`;
+  }
+  html += `</div>`;
+
+  // TLS Section
+  const cert = tls.cert || {};
+  const daysLeft = cert.days_left;
+  const certColor = !cert.valid ? '#f85149' : cert.expiring_soon ? '#d29922' : '#3fb950';
+  const certStatus = !cert.valid ? '✗ EXPIRED' : cert.expiring_soon ? '⚠ EXPIRING SOON' : '✓ VALID';
+
+  html += `
+  <div class="section">
+    <div class="section-header">
+      <span class="section-title">🔑 TLS / HTTPS</span>
+      <span class="status-pill" style="background:${certColor}22;color:${certColor};border:1px solid ${certColor}44">${certStatus}</span>
+    </div>
+    <div class="tls-grid">
+      <div class="tls-item">
+        <div class="tls-label">Negotiated Protocol</div>
+        <div class="tls-value" style="color:#3fb950">${tls.negotiated || 'N/A'}</div>
+      </div>
+      <div class="tls-item">
+        <div class="tls-label">Cipher Suite</div>
+        <div class="tls-value" style="color:#8b949e;font-size:0.75rem">${tls.cipher ? tls.cipher[0] : 'N/A'}</div>
+      </div>
+      <div class="tls-item">
+        <div class="tls-label">Certificate Subject</div>
+        <div class="tls-value">${cert.subject || 'N/A'}</div>
+      </div>
+      <div class="tls-item">
+        <div class="tls-label">Issuer</div>
+        <div class="tls-value">${cert.issuer || 'N/A'}</div>
+      </div>
+      <div class="tls-item">
+        <div class="tls-label">Expires</div>
+        <div class="tls-value" style="color:${certColor}">${cert.not_after || 'N/A'} ${daysLeft !== undefined && daysLeft !== null ? `(${daysLeft}d left)` : ''}</div>
+      </div>
+      <div class="tls-item">
+        <div class="tls-label">TLS 1.3 Support</div>
+        <div class="tls-value" style="color:${(tls.supported||{})['TLS 1.3'] ? '#3fb950' : '#f85149'}">${(tls.supported||{})['TLS 1.3'] ? '✓ Supported' : '✗ Not detected'}</div>
+      </div>
+      <div class="tls-item">
+        <div class="tls-label">TLS 1.2 Support</div>
+        <div class="tls-value" style="color:${(tls.supported||{})['TLS 1.2'] !== false ? '#3fb950' : '#f85149'}">${(tls.supported||{})['TLS 1.2'] !== false ? '✓ Supported' : '✗ Not detected'}</div>
+      </div>
+      <div class="tls-item">
+        <div class="tls-label">SAN Entries</div>
+        <div class="tls-value" style="font-size:0.72rem;color:#8b949e">${(cert.san||[]).slice(0,3).join(', ') || 'N/A'}${(cert.san||[]).length > 3 ? ` +${cert.san.length-3} more` : ''}</div>
+      </div>
+    </div>
+  </div>`;
+
+  // Cookies
+  if (cookies.length > 0) {
+    html += `
+    <div class="section">
+      <div class="section-header">
+        <span class="section-title">🍪 Cookie Security</span>
+        <span class="section-count">${cookies.length} cookie${cookies.length > 1 ? 's' : ''}</span>
+      </div>`;
+    for (const ck of cookies) {
+      html += `
+      <div class="cookie-item">
+        <div class="cookie-name">${escHtml(ck.name)}</div>
+        <div class="cookie-flags">
+          <span class="flag ${ck.secure   ? 'ok' : 'missing'}">${ck.secure   ? '✓' : '✗'} Secure</span>
+          <span class="flag ${ck.httponly ? 'ok' : 'missing'}">${ck.httponly ? '✓' : '✗'} HttpOnly</span>
+          <span class="flag ${ck.samesite ? 'ok' : 'missing'}">${ck.samesite ? '✓ ' + ck.samesite : '✗ SameSite missing'}</span>
+          ${ck.path ? `<span class="flag neutral">${escHtml(ck.path)}</span>` : ''}
+        </div>
+      </div>`;
+    }
+    html += `</div>`;
+  }
+
+  // Leaky headers
+  if (Object.keys(leaky).length > 0) {
+    html += `
+    <div class="section">
+      <div class="section-header">
+        <span class="section-title">⚠ Information Disclosure</span>
+        <span class="section-count">${Object.keys(leaky).length} leaky header${Object.keys(leaky).length > 1 ? 's' : ''}</span>
+      </div>`;
+    for (const [k, v] of Object.entries(leaky)) {
+      html += `
+      <div class="leaky-item">
+        <span class="leaky-key">${k}</span>
+        <span class="leaky-val">${escHtml(v)}</span>
+      </div>`;
+    }
+    html += `<div style="padding:0.75rem 1.5rem;font-size:0.78rem;color:#f0883e;border-top:1px solid var(--border)">
+      ⚠ These headers reveal server/technology details. Remove or suppress them in your web server config.
+    </div></div>`;
+  }
+
+  // Raw headers
+  const rawStr = JSON.stringify(data.headers.raw || {}, null, 2);
+  html += `
+  <div class="section">
+    <div class="section-header"><span class="section-title">📋 Raw Response Headers</span></div>
+    <div class="raw-toggle">
+      <button class="raw-btn" onclick="toggleRaw()">Show raw headers</button>
+      <pre class="raw-content" id="rawContent">${escHtml(rawStr)}</pre>
+    </div>
+  </div>`;
+
+  el.innerHTML = html;
+  el.classList.add('active');
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function toggleExpand(key) {
+  const item = document.getElementById('hitem-' + key);
+  if (item) item.classList.toggle('expanded');
+}
+
+function toggleRaw() {
+  document.getElementById('rawContent').classList.toggle('open');
+}
+
+function escHtml(str) {
+  if (!str) return '';
+  return String(str)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+</script>
+</body>
+</html>
